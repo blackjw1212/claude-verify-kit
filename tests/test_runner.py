@@ -55,11 +55,11 @@ def test_missing_tool_can_be_ignored_per_validator(project, no_tools_env):
     assert not r.blocked and r.stdout == ""
 
 
-def test_override_that_cannot_execute_is_visible(project):
+def test_override_that_cannot_execute_blocks(project):
+    # 舊行為是「只警告、放行」:DoD 一次都沒跑卻能收工(2026-12-23 審查重現),改成擋下
     write(project, ".claude/verify", "echo hi\n", mode=0o644)  # 無副檔名又沒有 +x
     r = run_hook(project)
-    assert not r.blocked
-    assert "執行錯誤" in r.system or "工具缺失" in r.system
+    assert r.blocked and "自訂驗證無法啟動" in r.reason
 
 
 # ---------------------------------------------------------------- 逾時

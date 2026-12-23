@@ -67,6 +67,21 @@ echo "$SID"   # 記下這個 id,本輪審查循環全程用它
 
   之後即可結束對話(plan-review hook 會放行)。
 
+## Codex 用不了時:跳過
+`codex exec` **真的跑過**,而且錯誤是下列之一,就跳過這次審查,不要一直重試:
+- ChatGPT / API 額度用完:`usage limit`、`rate limit`、`quota`、HTTP 429
+- 登入失效:`not logged in`、HTTP 401
+- 連不上服務:連線失敗、HTTP 5xx(重試一次仍失敗)
+
+在 `.claude/plan.md`「最尾端」另起一行,寫下實際錯誤(一行):
+
+```
+[REVIEW_SKIPPED: codex unavailable: <實際錯誤訊息>]
+```
+
+hook 會放行,並告訴使用者這份計劃**沒有**經過審查。審到一半才用完額度也一樣,但要另外向使用者列出尚未解決的質疑。
+指令打錯、session id 錯、Codex 不同意你的計劃,都**不算**無法使用。
+
 ## 鐵則
 - 不捏造審查結果:沒真的跑 `codex` 就不准蓋章;Codex 的原文裁決要可追溯(留在 /tmp/codex_review.txt)。
 - marker 只蓋在「真正取得 APPROVED」之後,且只蓋在檔案最尾端一行。

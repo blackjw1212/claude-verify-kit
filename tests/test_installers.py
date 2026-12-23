@@ -157,3 +157,19 @@ def test_scan_and_apply_exits_zero_when_everything_is_applied(tmp_path):
     assert r.returncode == 0 and "驗收全過" in out, out + r.stderr.decode("utf-8", "replace")
     for h in HOOKS:
         assert (repo / ".claude" / "hooks" / f"{h}.py").read_bytes() == (ROOT / ".claude" / "hooks" / f"{h}.py").read_bytes()
+
+
+@posix_only
+def test_apply_to_repo_commits_only_its_own_files(tmp_path):
+    repo = tmp_path / "repo"
+    env = _env(tmp_path, tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True)
+    (repo / "mine.txt").write_text("wip\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "mine.txt"], env=env, check=True)
+    r = _run([ROOT / "apply-to-repo.sh", repo], env, tmp_path)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    names = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "HEAD"], env=env,
+                           capture_output=True, text=True, check=True).stdout.splitlines()
+    assert ".claude/hooks/verify.py" in names and "mine.txt" not in names
+    st = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], env=env, capture_output=True, text=True).stdout
+    assert st == "A  mine.txt\n"                       # 使用者的暫存內容原封不動

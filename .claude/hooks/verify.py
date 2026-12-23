@@ -1063,7 +1063,7 @@ RACY_NS = 2 * 10 ** 9
 VALIDATOR_VERSIONS = {
     "firmware": 1, "plist": 1, "opencore": 1, "acpi": 1, "xml": 1, "json": 1,
     "adblock": 1, "xlsx": 1, "shell": 2, "python": 1, "pytest": 1, "node": 1,
-    "rust": 1, "override": 1, "hooks": 1,
+    "rust": 1, "override": 2, "hooks": 1,
 }
 # 重型:會吃滿 CPU 的建置/測試,同時最多跑 max_heavy 個(預設 1),避免互搶到逾時。
 HEAVY = {"firmware", "rust", "node", "pytest", "override"}
@@ -2556,8 +2556,14 @@ def _override_env(f):
     return dict(os.environ, PYTHONIOENCODING=":backslashreplace")
 
 
-def run_override(ctx, f):
-    return [ctx.tool("override", f"專案自訂驗證 .claude/{f.name}", _override_cmd(f))]
+def run_override(ctx, f, env=None):
+    r = ctx.tool("override", f"專案自訂驗證 .claude/{f.name}", _override_cmd(f), env=env)
+    # 直接執行的腳本(.claude/verify)啟動不了:沒有執行權限、shebang 指到不存在的直譯器。
+    # 這是專案自己修得好的問題;當成「執行錯誤 / 缺工具」只警告的話,DoD 一次都沒跑就放行。
+    if r.status in ("error", "missing") and f.suffix.lower() not in (".py", ".sh"):
+        r.status = "fail"
+        r.lines = list(r.lines) + ["自訂驗證無法啟動,等於沒有驗證:確認有執行權限(chmod +x)且第一行 shebang 正確"]
+    return [r]
 
 
 # 自訂腳本可能呼叫任何工具;開了 override_cache 時,這些工具的識別都算進環境。
@@ -2568,7 +2574,7 @@ BROAD_TOOLS = ("sh", "bash", "python3", "python", "node", "npm", "npx", "pytest"
 def spec_override(ctx, f):
     cmd = _override_cmd(f)
     label = f"專案自訂驗證 .claude/{f.name}"
-    run = lambda: [ctx.tool("override", label, cmd, env=_override_env(f))]  # noqa: E731
+    run = lambda: run_override(ctx, f, _override_env(f))  # noqa: E731
     if not ctx.cfg["override_cache"]:
         # 預設:自訂腳本讀什麼、依賴什麼完全不知道 → 每次都跑(Stage 1 行為)
         return dict(vid="override", label=label, run=run, env="",

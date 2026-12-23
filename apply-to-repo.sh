@@ -69,13 +69,15 @@ PY
   grep -qxF ".claude/hooks/*.py text eol=lf" .gitattributes || \
     echo ".claude/hooks/*.py text eol=lf" >> .gitattributes
 
-  git add .claude/settings.json .claude/hooks/verify.py \
-          .claude/hooks/plan-review.py .claude/hooks/loop-gate.py \
-          .claude/loop.example.json .claude/skills/codex-review/SKILL.md \
-          .gitignore .gitattributes
-  if [ -n "$ADD_CONTRACT" ]; then git add CLAUDE.md; fi
-  if git diff --cached --quiet; then echo "ℹ️  無變更,略過。"; return; fi
-  git commit -m "chore(claude): add Stop-hook verifier + CLAUDE.md working contract"
+  local files=(.claude/settings.json .claude/hooks/verify.py
+               .claude/hooks/plan-review.py .claude/hooks/loop-gate.py
+               .claude/loop.example.json .claude/skills/codex-review/SKILL.md
+               .gitignore .gitattributes)
+  if [ -n "$ADD_CONTRACT" ]; then files+=(CLAUDE.md); fi
+  git add -- "${files[@]}"
+  # 只看、只提交這些檔:使用者事先 git add 的其他檔案留在暫存區,不混進這個 commit。
+  if git diff --cached --quiet -- "${files[@]}"; then echo "ℹ️  無變更,略過。"; return; fi
+  git commit -m "chore(claude): add Stop-hook verifier + CLAUDE.md working contract" -- "${files[@]}"
   echo "✅ 已 commit(本機)。"
 
   if [ "$DO_PUSH" = "1" ]; then
