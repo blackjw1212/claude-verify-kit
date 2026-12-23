@@ -144,6 +144,9 @@ DEFAULT_CONFIG = {
     # 有 .claude/verify* 時:augment = 自訂驗證每次都跑,內建檢查照各自的快取規則照跑,任一邊失敗都擋;
     # replace = 只跑自訂驗證(Stage 1–3 的行為,要明確設定才會生效)。
     "custom_verify_mode": "augment",
+    # 逐檔檢查(JSON、XML、shellcheck、Python 語法…)略過的目錄,相對專案根目錄,例如 ["components/ArduinoJson"]。
+    # 給 vendor 進來的第三方程式碼用。只影響逐檔檢查:變更偵測、建置、測試、自訂驗證照舊;.claude/ 不能排除。
+    "exclude_dirs": [],
     "validators": {},               # {"<id>": {"timeout": 秒, "on_missing": ..., "on_timeout": ...}}
 }
 
@@ -254,6 +257,20 @@ def load_config(project, notes):
             if val not in ("augment", "replace"):
                 bad(key, "必須是 augment / replace(不認得的值一律當成 augment)")
                 continue
+        elif key == "exclude_dirs":
+            if not isinstance(val, list):
+                bad(key, "必須是陣列")
+                continue
+            dirs = []
+            for d in val:
+                parts = d.replace("\\", "/").rstrip("/").split("/") if isinstance(d, str) else [""]
+                # 萬用字元不支援:要排除什麼必須逐一寫出來。擋掉整個專案、專案外與 .claude
+                if (any(x in ("", ".", "..") or re.search(r"[*?\[:]", x) for x in parts)
+                        or parts[0].lower() == ".claude"):
+                    bad(key, f"的 {clip(repr(d), 60)} 不是合法的專案內目錄")
+                    continue
+                dirs.append("/".join(parts))
+            val = sorted(set(dirs))
         elif key in BOOL_KEYS:
             if not isinstance(val, bool):
                 bad(key, "必須是 true / false")
@@ -951,6 +968,11 @@ class Ctx:
     def glob_rel(self, *patterns):
         return [rel for rel in self.files()
                 if any(fnmatch.fnmatch(rel.rsplit("/", 1)[-1], p) for p in patterns)]
+
+    def lint_rel(self, *patterns):
+        """逐檔檢查的對象:glob_rel 扣掉 exclude_dirs。"""
+        skip = tuple(d + "/" for d in self.cfg["exclude_dirs"])
+        return [rel for rel in self.glob_rel(*patterns) if not rel.startswith(skip)]
 
     def glob(self, *patterns):
         return [self.project / rel for rel in self.glob_rel(*patterns)]
@@ -2029,7 +2051,7 @@ FILE_VALIDATORS = {
 def run_file_validator(ctx, vid, rels=None):
     """不經快取,直接驗證全部(或指定的)檔案 → list[Result]。"""
     label, patterns, runner, ident = FILE_VALIDATORS[vid]
-    targets = ctx.glob_rel(*patterns) if rels is None else rels
+    targets = ctx.lint_rel(*patterns) if rels is None else rels
     if not targets:
         return []
     _, missing = ident(ctx)
@@ -2607,7 +2629,7 @@ def collect_specs(ctx, override=None):
         try:
             if spec_fn is None:
                 label, patterns, runner, ident = FILE_VALIDATORS[vid]
-                targets = ctx.glob_rel(*patterns) + claude_targets(vid, extras)
+                targets = ctx.lint_rel(*patterns) + claude_targets(vid, extras)
                 if not targets:
                     continue
                 tool_id, missing = ident(ctx)
@@ -3026,6 +3048,8 @@ def main(data, fallback=False):
         "results": [r.as_log() for r in results],
         "suspect": [r.vid for r in results if r.status == "timeout"],
     }
+    if cfg["exclude_dirs"]:
+        record["excluded"] = cfg["exclude_dirs"]
     if cache["status"] not in ("ok", "missing"):
         record["cache"] = cache["status"]
     if ctx.debug:

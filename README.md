@@ -123,7 +123,7 @@ Stop hook 從 stdin 讀事件 JSON，失敗時回 `{"decision":"block","reason":
   - 被略過的目錄（`dist/`、`build/`、`.cache/`…）裡的檔案，只有被建置設定明確引用時才會追蹤；測試若讀取那些目錄，請設 `"cache": false`。
   - Windows 上，`.sh` 檔的路徑含有 ANSI 碼頁（`GetACP()`）無法無損編碼的字（例如 ACP 1252 下的中文路徑）時，經由 hook 執行的 shellcheck 在寫輸出時自己崩潰（shellcheck 0.9.0：`hPutChar: invalid argument (invalid character)`）。hook 照樣擋下，但訊息不是 shellcheck 的檢查結果。跨平台 CI 在 Windows runner（ACP 1252、OEM 437、主控台 65001）上實測到：同一個 shellcheck 直接在主控台執行時正常報出 SC2086，經由 hook 執行（工具沒有主控台）才崩潰。原因是推定（shellcheck 沒有主控台時改用 ACP 寫輸出），沒有查證；這個限制也沒有根治。測試以 strict xfail 記錄，只在三個條件同時成立時才算：Windows，而且 ACP 無法無損編碼測試路徑（Python 的嚴格編碼與不接受 best-fit 替代字元的 `WideCharToMultiByte` 兩邊都說編不出）；擋下的原因就是那一句錯誤、沒有任何 SC 檢查結果；其他錯誤一律算失敗。ACP 能表示這個路徑的機器（例如 ACP 950）不套用，照一般測試判定（那種機器沒有實測過）。ASCII 路徑的對照組在每個平台都必須報出 SC2086。
   - 工具執行檔只看 stat、不讀內容，也不受 `trust_mtime` 影響；工具鏈目錄清單（PlatformIO 的 `packages/`、rustup 的 toolchains…）裡的子目錄也只看 stat。相依目錄與專案外的小設定檔預設讀內容（見上）。
-- **相關設定**（`.claude/verify.json`）：`max_parallel`、`max_heavy`、`cache`、`override_cache`、`custom_verify_mode`（`"augment"`／`"replace"`）、`trust_mtime`（預設 `false`；`"auto"`／`true`）、`dep_scan_cap`、`kill_leftover_processes`、`debug`（或環境變數 `CLAUDE_VERIFY_DEBUG=1`）。紀錄檔 `.claude/.verify.log` 的每個工具結果會寫 `pid`、耗時、結束原因（`exit`／`signal N`／`timeout_killed`）。
+- **相關設定**（`.claude/verify.json`）：`max_parallel`、`max_heavy`、`cache`、`override_cache`、`custom_verify_mode`（`"augment"`／`"replace"`）、`trust_mtime`（預設 `false`；`"auto"`／`true`）、`dep_scan_cap`、`exclude_dirs`、`kill_leftover_processes`、`debug`（或環境變數 `CLAUDE_VERIFY_DEBUG=1`）。紀錄檔 `.claude/.verify.log` 的每個工具結果會寫 `pid`、耗時、結束原因（`exit`／`signal N`／`timeout_killed`）。
 - **效能**：`python3 bench/benchmark.py`。下面第一張表是 Stage 1–2 當時各自量的歷史紀錄（**不含 Stage 3 之後的版本**）；目前這一版的數字在第二張表。
 
 合成專案 719 個檔案，CPU 4 核，每格為中位數，單位秒。韌體建置用固定 3 秒的假 `pio`；「未重建」表示那一次根本沒有呼叫建置工具。
@@ -235,7 +235,15 @@ FAT32／exFAT 的結果只來自兩個 FUSE 實作（fusefat、exfat-fuse），*
 
 驗收腳本：`bench/real_toolchains.py`、`bench/real_projects.py`（需要網路，不進 CI；第三方專案用 `--phase prepare` 有網路安裝、`--phase run` 在無網路環境建置與測試）。
 
-**裝進既有專案時要知道**：預設的 `augment` 模式會照跑內建檢查，既有的 lint 債會在第一次 Stop 就擋下，而且只要那些檔案沒修，每次都擋（逐檔快取連失敗一起沿用）。實測 itsdangerous 2.2.0 與 cJSON v1.7.19 的上游 shell 腳本本來就有 shellcheck 警告。處理方式：修掉、在專案的 `.shellcheckrc` 停用特定代碼，或（有自訂驗證時）明確設 `custom_verify_mode: "replace"`。**注意**：停用代碼目前不受任何檢查——agent 也能用同樣的方法（行內 `# shellcheck disable`、`.shellcheckrc`、`SHELLCHECK_OPTS`）把自己新造成的警告關掉。可追蹤、可審查的 baseline 與防繞過機制已有設計（Stage 3.2），**尚未實作**。
+**裝進既有專案時要知道**：預設的 `augment` 模式會照跑內建檢查，既有的 lint 債會在第一次 Stop 就擋下，而且只要那些檔案沒修，每次都擋（逐檔快取連失敗一起沿用）。實測 itsdangerous 2.2.0 與 cJSON v1.7.19 的上游 shell 腳本本來就有 shellcheck 警告。處理方式：修掉、用 `exclude_dirs` 排除第三方目錄（見下）、在專案的 `.shellcheckrc` 停用特定代碼，或（有自訂驗證時）明確設 `custom_verify_mode: "replace"`。**注意**：停用代碼目前不受任何檢查——agent 也能用同樣的方法（行內 `# shellcheck disable`、`.shellcheckrc`、`SHELLCHECK_OPTS`）把自己新造成的警告關掉。可追蹤、可審查的 baseline 與防繞過機制已有設計（Stage 3.2），**尚未實作**。
+
+**排除第三方目錄**：vendor 進來的程式碼（例如 `components/ArduinoJson`）自帶不合格的測試資料或腳本時，在 `.claude/verify.json` 寫：
+
+```json
+{ "exclude_dirs": ["components/ArduinoJson", "components/btstack"] }
+```
+
+只有逐檔檢查（JSON、XML、plist、ACPI、xlsx、shellcheck、Python 語法）略過它們；檔案變更偵測、韌體建置、測試與自訂驗證照舊。路徑逐一寫、不支援萬用字元，整個專案、專案外與 `.claude/` 不能排除。排除清單會寫進 `.claude/.verify.log`。
 
 ### 保護驗證設定（建議）
 
