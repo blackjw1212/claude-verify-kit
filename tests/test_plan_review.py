@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from conftest import POSIX, ROOT, run_hook
+from conftest import POSIX, ROOT, run_hook, write
 
 HOOK = ROOT / ".claude" / "hooks" / "plan-review.py"
 
@@ -15,7 +15,7 @@ HOOK = ROOT / ".claude" / "hooks" / "plan-review.py"
 def _run(tmp_path, plan, codex=None, payload=None):
     """codex=None:PATH 上沒有 codex;否則是假 codex 的 shell 內容。"""
     project = tmp_path / "p"
-    (project / ".claude").mkdir(parents=True)
+    (project / ".claude").mkdir(parents=True, exist_ok=True)
     if plan is not None:
         (project / ".claude" / "plan.md").write_text(plan, encoding="utf-8")
     bindir = tmp_path / "bin"
@@ -75,3 +75,30 @@ def test_override_that_cannot_start_blocks(tmp_path, body, mode):
     f.chmod(mode)
     r = run_hook(tmp_path)
     assert r.blocked and "chmod +x" in r.reason
+
+
+@posix_codex
+@pytest.mark.parametrize("encoding", ["utf-8", "cp950", "cp1252"])
+def test_stop_hook_active_survives_non_utf8_stdin(tmp_path, encoding, monkeypatch):
+    # Windows 的 stdin 預設是系統碼頁;中文的 last_assistant_message 不可以讓 stop_hook_active 消失
+    monkeypatch.setenv("PYTHONIOENCODING", encoding + ":strict")
+    project = tmp_path / "p"
+    write(project, ".claude/plan.md", "# 計劃\n")
+    write(tmp_path, "bin/codex", "#!/bin/sh\nexit 0\n", 0o755)
+    raw = json.dumps({"stop_hook_active": True, "last_assistant_message": "已完成,請確認 ✅"}, ensure_ascii=False)
+    cp = subprocess.run([sys.executable, str(HOOK)], input=raw.encode("utf-8"), capture_output=True, timeout=60,
+                        env=dict(os.environ, PATH=str(tmp_path / "bin"), CLAUDE_PROJECT_DIR=str(project)))
+    assert cp.returncode == 0 and not cp.stdout.strip(), cp.stdout
+
+
+@posix_codex
+def test_sentence_mentioning_the_marker_is_not_a_pass(tmp_path):
+    assert _run(tmp_path / "a", "# 計劃\n取得 [REVIEW_PASSED_MARKER] 前不得宣告完成\n", codex="exit 0")["decision"] == "block"
+    assert _run(tmp_path / "b", "# 計劃\n`[REVIEW_PASSED_MARKER]`\n", codex="exit 0") == {}
+
+
+@posix_codex
+def test_non_utf8_plan_is_still_gated(tmp_path):
+    project = tmp_path / "p"
+    write(project, ".claude/plan.md", "# 中文計劃\n".encode("cp950"))
+    assert _run(tmp_path, None, codex="exit 0")["decision"] == "block"
