@@ -286,7 +286,7 @@ FAT32／exFAT 的結果只來自兩個 FUSE 實作（fusefat、exfat-fuse），*
 運作(harness 自動化,無需人肉複製貼上):
 1. Claude 把非小改的 Implementation Plan 寫進 `.claude/plan.md`。
 2. Claude 想收工 → `plan-review.py` 掃 `.claude/plan.md` 結尾,**沒看到 `[REVIEW_PASSED_MARKER]` 就擋下**(Codex 用不了時例外,見下),注入提示詞逼它跑 `codex-review` skill。
-3. skill 用 `codex exec -s read-only`(Reviewer 只讀不改）送審,後續輪 `codex exec resume --last` 保留同一 session 上下文，來回辯駁。
+3. skill 用 `codex exec -s read-only`(Reviewer 只讀不改）送審,後續輪 `codex exec resume "<session id>"` 保留同一 session 上下文，來回辯駁。
 4. Codex 回 `VERDICT: APPROVED` → Claude 在 `.claude/plan.md` 末端蓋 `[REVIEW_PASSED_MARKER]` → hook 放行。
 
 需求:本機已安裝並登入 **Codex CLI**（`codex login`）。防無限迴圈同樣靠 `stop_hook_active`（每段工作只擋一次）。不需要計劃審查時,刪掉 `.claude/plan.md` 即解除此閘門。
@@ -294,6 +294,8 @@ FAT32／exFAT 的結果只來自兩個 FUSE 實作（fusefat、exfat-fuse），*
 **Codex 用不了就跳過**:沒安裝或沒登入時 hook 直接放行;額度用完、登入失效或連不上服務時,由 skill 在 plan.md 最後一行寫 `[REVIEW_SKIPPED: codex unavailable: <原因>]` 後放行。兩種情況都會提示使用者「這份計劃沒有經過審查」。
 
 > Reviewer 方法論與循環邏輯定義在 `.claude/skills/codex-review/SKILL.md`,可自行調整嚴格度。
+
+**送出的內容會離開本機**:計劃全文與 Codex 在 repo 裡讀到的檔案都會送到 OpenAI;`-s read-only` 只擋寫入、不擋讀取。計劃裡不要放憑證或客戶個資(skill 有送出前的檢查步驟)。
 
 ## Loop Engineering（由 harness 強制的自我疊代迴圈）
 
