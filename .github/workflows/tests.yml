@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install vermin==1.6.0
-      - run: vermin -t=3.8- --no-tips --violations --eval-annotations .claude/hooks/verify.py tests bench .github/scripts
+      - run: vermin -t=3.8- --no-tips --violations --eval-annotations .claude/hooks tests bench .github/scripts
 
   workflow-lint:
     runs-on: ubuntu-latest
