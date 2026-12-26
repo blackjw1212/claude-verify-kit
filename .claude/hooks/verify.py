@@ -78,7 +78,7 @@ import xml.parsers.expat
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-VERSION = "3.0.0-dev.2"
+VERSION = "3.0.0-dev.3"
 IS_WIN = os.name == "nt"
 
 # Windows 主控台 Python 的 stdio 預設 cp950(Big5),Claude Code 以 UTF-8 讀寫。
@@ -2943,6 +2943,20 @@ def read_input():
     return data if isinstance(data, dict) else {}
 
 
+# 驗證器自己會產生、而且沒有任何驗證器會去檢查的檔案。跑驗證期間只有這些檔案變動,仍可記成全綠。
+RUN_ARTIFACTS = (".coverage", ".coverage.*", "*.aml", "*.log", "*.pyc", "*.tmp",
+                 "*.db", "*.db-*", "*.sqlite", "*.sqlite3", "*.sqlite-*", "*.sqlite3-*")
+
+
+def changed_during_run(after):
+    """驗證期間(manifest → after)變動、而且不是已知產物的檔案。
+
+    分不出是驗證器寫的還是別人(背景程序、另一個 agent、使用者)改的;把「驗證之後」的狀態直接記成全綠,
+    等於放行一份從沒驗過的內容。所以只要有就不記全綠,下次 Stop 照各驗證器自己的快取鍵重新判斷。"""
+    return [r for r in after.modified + after.added + after.deleted
+            if not any(fnmatch.fnmatch(r.rsplit("/", 1)[-1], p) for p in RUN_ARTIFACTS)]
+
+
 def composite_fp(manifest, env_digest):
     """全綠快速路徑與防迴圈共用的指紋:檔案內容 + 環境(工具、相依、設定)。
     只比檔案的話,換了 Python、升級套件、改了編譯器卻沒動專案檔 → 會沿用舊的通過。"""
@@ -3039,7 +3053,9 @@ def main(data, fallback=False):
     after = Manifest(project, manifest.entries, trust).scan(
         ctx.files() + claude_extras(project))
     fp_after = composite_fp(after, env_d)
-    green = not blocking and not every_run and not any(r.status in ("timeout", "error") for r in results)
+    raced = changed_during_run(after)
+    green = (not blocking and not every_run and not raced
+             and not any(r.status in ("timeout", "error") for r in results))
     # 全綠紀錄跟快取寫在同一個檔、同一次原子替換:快取被刪或寫壞,全綠紀錄跟著失效。
     save_cache(project, after, new_cache, fp_after if green else None, chash)
     record = {
@@ -3050,6 +3066,8 @@ def main(data, fallback=False):
     }
     if cfg["exclude_dirs"]:
         record["excluded"] = cfg["exclude_dirs"]
+    if raced:
+        record["changed_during_run"] = raced[:20]
     if cache["status"] not in ("ok", "missing"):
         record["cache"] = cache["status"]
     if ctx.debug:

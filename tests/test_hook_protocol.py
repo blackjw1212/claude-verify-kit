@@ -233,3 +233,25 @@ def test_crashing_validator_is_a_warning_not_a_block(hook, project, monkeypatch,
     msg = json.loads(out.out)
     assert "decision" not in msg
     assert "validator exploded" in msg["systemMessage"]
+
+
+def test_file_changed_while_verifying_is_not_recorded_green(project):
+    # 測試執行期間有別的程序改壞 data.json:這次驗到的是舊內容,不可以把新內容記成全綠
+    write(project, "data.json", '{"ok": 1}')
+    write(project, "tests/test_x.py", "import pathlib, time\n\n\ndef test_x():\n    time.sleep(2)\n"
+                                      "    pathlib.Path('data.json').write_text('{broken')\n")
+    configure(project, max_parallel=2)        # json 與 pytest 同時開始,json 先驗完
+    assert not run_hook(project).blocked
+    log = [json.loads(x) for x in (project / ".claude" / ".verify.log").read_text(encoding="utf-8").splitlines()]
+    assert log[0]["changed_during_run"] == ["data.json"]
+    r = run_hook(project)
+    assert r.blocked and "data.json" in r.reason
+
+
+def test_known_artifacts_do_not_prevent_the_green_fast_path(project):
+    write(project, "tests/test_x.py", "import pathlib, time\n\n\ndef test_x():\n"
+                                      "    pathlib.Path('.coverage').write_text(str(time.time()))\n")
+    for _ in range(3):
+        assert not run_hook(project).blocked
+    cache = json.loads((project / ".claude" / ".verify_cache.json").read_text(encoding="utf-8"))
+    assert cache["ok_fp"]
