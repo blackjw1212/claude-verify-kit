@@ -255,3 +255,30 @@ def test_known_artifacts_do_not_prevent_the_green_fast_path(project):
         assert not run_hook(project).blocked
     cache = json.loads((project / ".claude" / ".verify_cache.json").read_text(encoding="utf-8"))
     assert cache["ok_fp"]
+
+
+@pytest.mark.parametrize("before, during", [("bad", "good"), ("good", "bad")], ids=["bad-good-bad", "good-bad-good"])
+def test_raced_run_leaves_no_validator_cache_for_the_old_content(project, before, during):
+    # 測試看到的是驗證途中被改過的內容,結果卻以「驗證前」的內容為鍵:改回去之後不可以沿用
+    write(project, "data.txt", before)
+    write(project, "tests/test_x.py", "import pathlib\n\n\ndef test_x():\n"
+                                      "    flag = pathlib.Path('../raced.flag')\n"
+                                      "    if not flag.exists():\n        flag.write_text('1')\n"
+                                      f"        pathlib.Path('data.txt').write_text('{during}')\n"
+                                      "    assert pathlib.Path('data.txt').read_text() == 'good'\n")
+    assert run_hook(project).blocked == (during == "bad")
+    write(project, "data.txt", before)
+    assert run_hook(project).blocked == (before == "bad")
+
+
+def test_raced_run_does_not_keep_per_file_results(project):
+    # json 驗證器讀到的可能是途中被換掉的內容;有競態的那次不可以留下新的逐檔結果
+    write(project, "data.json", '{"ok": 1}')
+    write(project, "tests/test_x.py", "import pathlib\n\n\ndef test_x():\n"
+                                      "    pathlib.Path('new.txt').write_text('x')\n")
+    assert not run_hook(project).blocked
+    path = project / ".claude" / ".verify_cache.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["results"] == {}
+    assert not run_hook(project).blocked                       # 第二次沒有變動:照常快取
+    cache = json.loads(path.read_text(encoding="utf-8"))
+    assert cache["results"] and cache["ok_fp"]

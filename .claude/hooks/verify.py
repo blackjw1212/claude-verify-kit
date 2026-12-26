@@ -3056,6 +3056,10 @@ def main(data, fallback=False):
     raced = changed_during_run(after)
     green = (not blocking and not every_run and not raced
              and not any(r.status in ("timeout", "error") for r in results))
+    if raced:
+        # 這次新跑的結果以「驗證前」的內容為鍵,但驗證器看到的可能是途中被改過的內容:通過與失敗都不可信,
+        # 不寫進快取。只留下從上次快取原封不動沿用的項目。
+        new_cache = {k: v for k, v in new_cache.items() if v is not None and v is cache["results"].get(k)}
     # 全綠紀錄跟快取寫在同一個檔、同一次原子替換:快取被刪或寫壞,全綠紀錄跟著失效。
     save_cache(project, after, new_cache, fp_after if green else None, chash)
     record = {
