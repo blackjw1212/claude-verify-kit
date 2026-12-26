@@ -21,38 +21,32 @@ cp "$SRC/.claude/skills/codex-review/SKILL.md" "$DEST/skills/codex-review/SKILL.
 chmod +x "$DEST/hooks/verify.py" "$DEST/hooks/plan-review.py" "$DEST/hooks/loop-gate.py"
 
 # 全域 settings.json:hook 指向 ~/.claude/hooks/verify.py
-# 若已存在則備份,避免覆蓋你既有設定。
+# 若已存在則先備份,再只更新 kit 自己的三個 Stop hook;permissions、model 與其他 hook 原樣保留。
 if [ -f "$DEST/settings.json" ]; then
   cp "$DEST/settings.json" "$DEST/settings.json.bak.$(date +%s)"
   echo "ℹ️  已備份原有 settings.json"
 fi
-cat > "$DEST/settings.json" <<'JSON'
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/loop-gate.py",
-            "timeout": 600
-          },
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/plan-review.py",
-            "timeout": 60
-          },
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/hooks/verify.py",
-            "timeout": 600
-          }
-        ]
-      }
-    ]
-  }
-}
-JSON
+DEST_DIR="$DEST" python3 - <<'PY'
+import json, os
+path = os.path.join(os.environ["DEST_DIR"], "settings.json")
+cur = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8-sig") as fh:
+        cur = json.load(fh)
+OURS = (("loop-gate.py", 600), ("plan-review.py", 60), ("verify.py", 600))
+hooks = cur.setdefault("hooks", {})
+kept = []
+for g in hooks.get("Stop") or []:
+    inner = [h for h in g.get("hooks", [])
+             if not any("hooks/" + n in str(h.get("command", "")).replace("\\", "/") for n, _ in OURS)]
+    if inner:
+        kept.append(dict(g, hooks=inner))
+hooks["Stop"] = [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/" + n, "timeout": t}
+                            for n, t in OURS]}] + kept
+text = json.dumps(cur, ensure_ascii=False, indent=2) + "\n"
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(text)
+PY
 
 echo "✅ 已裝到 ${DEST}。重啟 Claude Code,輸入 /hooks 應可見 Stop 事件。"
-echo "   (若你原本 settings.json 有其他設定,請從 .bak 合併回 hooks 區塊。)"
+echo "   (原本 settings.json 的其他設定都保留;備份在 .bak.*。)"

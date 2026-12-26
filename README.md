@@ -27,7 +27,7 @@
 ```bash
 ./install-global.sh
 ```
-裝到 `~/.claude/`，hook 指向 `~/.claude/hooks/verify.py`。
+裝到 `~/.claude/`，hook 指向 `~/.claude/hooks/verify.py`。既有的 `~/.claude/settings.json` 會先備份，只更新 kit 的三個 Stop hook，其他設定（`permissions`、`model`、其他 hook）保留。
 
 ### B. 專案層（跟著 repo 走，clone 即生效）
 把本 repo 的 `CLAUDE.md` 與 `.claude/` 複製進你的專案，或用：
@@ -48,7 +48,7 @@
 ./scan-and-apply.sh --root ~/work   # 自訂掃描根目錄（可重複）
 ```
 
-掃出所有 git repo 並分類 **NO_KIT**（沒套）/ **STALE**（hooks 版本落後 kit）/ **CURRENT**（略過），
+掃出所有 git repo 並分類 **NO_KIT**（沒套）/ **STALE**（hooks 或 skill 落後 kit）/ **NO_REG**（檔案都在，但 `settings.json` 沒有註冊，閘門不會執行）/ **CURRENT**（略過），
 套用後自動驗收:hooks 同版、可編譯、`settings.json` 沒被 gitignore 誤擋。
 
 > 為什麼需要:新 repo 不會自己套，kit 修完 bug 各 repo 也不會自己更新。

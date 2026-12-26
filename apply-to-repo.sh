@@ -19,8 +19,8 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 apply_one() {
   local repo="$1"
   echo "──────── $repo ────────"
-  cd "$repo" 2>/dev/null || { echo "❌ 進不去,跳過"; return; }
-  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "❌ 不是 git repo,跳過"; return; }
+  cd "$repo" 2>/dev/null || { echo "❌ 進不去,跳過"; return 1; }
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "❌ 不是 git repo,跳過"; return 1; }
 
   mkdir -p .claude/hooks .claude/skills/codex-review
 
@@ -33,17 +33,26 @@ apply_one() {
     echo "ℹ️  已有 CLAUDE.md/AGENTS.md,保留既有契約檔不覆蓋。"
   fi
 
-  # settings.json:已存在則先備份,再只合併 hooks.Stop 鍵,其餘設定原樣保留。
+  # settings.json:已存在則先備份,再只更新 kit 自己的三個 Stop hook,其餘設定
+  # (包括專案自己的其他 Stop hook)原樣保留。
   if [ -f .claude/settings.json ]; then
     cp .claude/settings.json ".claude/settings.json.bak.$(date +%s)"
     SRC_DIR="$SRC" python3 - <<'PY'
 import json, os
 kit = json.load(open(os.environ["SRC_DIR"] + "/.claude/settings.json", encoding="utf-8-sig"))
 cur = json.load(open(".claude/settings.json", encoding="utf-8-sig"))
-cur.setdefault("hooks", {})["Stop"] = kit["hooks"]["Stop"]
+hooks = cur.setdefault("hooks", {})
+OURS = ("hooks/loop-gate.py", "hooks/plan-review.py", "hooks/verify.py")
+kept = []
+for g in hooks.get("Stop") or []:
+    inner = [h for h in g.get("hooks", [])
+             if not any(o in str(h.get("command", "")).replace("\\", "/") for o in OURS)]
+    if inner:
+        kept.append(dict(g, hooks=inner))
+hooks["Stop"] = kit["hooks"]["Stop"] + kept
 open(".claude/settings.json", "w", encoding="utf-8").write(json.dumps(cur, ensure_ascii=False, indent=2) + "\n")
 PY
-    echo "ℹ️  既有 settings.json 已備份(.bak.*)並合併 hooks.Stop,其餘設定未動。"
+    echo "ℹ️  既有 settings.json 已備份(.bak.*)並更新 kit 的 Stop hook,其餘設定未動。"
   else
     cp "$SRC/.claude/settings.json" ./.claude/settings.json
   fi
@@ -69,11 +78,17 @@ PY
   grep -qxF ".claude/hooks/*.py text eol=lf" .gitattributes || \
     echo ".claude/hooks/*.py text eol=lf" >> .gitattributes
 
-  local files=(.claude/settings.json .claude/hooks/verify.py
+  local all=(.claude/settings.json .claude/hooks/verify.py
                .claude/hooks/plan-review.py .claude/hooks/loop-gate.py
                .claude/loop.example.json .claude/skills/codex-review/SKILL.md
                .gitignore .gitattributes)
-  if [ -n "$ADD_CONTRACT" ]; then files+=(CLAUDE.md); fi
+  if [ -n "$ADD_CONTRACT" ]; then all+=(CLAUDE.md); fi
+  # 被專案 .gitignore 排除(而且沒有追蹤)的檔案不能 git add:照裝到磁碟,但不進版控,而且要講清楚。
+  local files=() f
+  for f in "${all[@]}"; do
+    if git check-ignore -q -- "$f"; then echo "⚠️  $f 被 .gitignore 排除:只裝在磁碟,不進 commit(clone 拿不到)"
+    else files+=("$f"); fi
+  done
   git add -- "${files[@]}"
   # 只看、只提交這些檔:使用者事先 git add 的其他檔案留在暫存區,不混進這個 commit。
   if git diff --cached --quiet -- "${files[@]}"; then echo "ℹ️  無變更,略過。"; return; fi
@@ -85,11 +100,20 @@ PY
     # 用 origin HEAD 而非裸 git push:分支若沒設 upstream,裸 push 會
     # 直接 fatal(no upstream branch),即使遠端與認證都正常。
     if git push origin HEAD; then echo "✅ push 完成:$repo"
-    else echo "❌ push 失敗:$repo(commit 已在本機;檢查遠端/認證後重跑 git push)"; fi
+    else echo "❌ push 失敗:$repo(commit 已在本機;檢查遠端/認證後重跑 git push)"; return 1; fi
   else
     echo "ℹ️  未 push。要推請加 --push,或自行 git push。"
   fi
 }
 
-for repo in "$@"; do ( apply_one "$repo" ) || echo "⚠️  $repo 出錯,繼續。"; done
+# 不可寫成 `( apply_one ) || …`:在 || 的左邊 set -e 會失效,合併設定或 commit 失敗照樣往下走並印「✅ 已 commit」。
+failed=0
+for repo in "$@"; do
+  set +e
+  ( set -e; apply_one "$repo" )
+  rc=$?
+  set -e
+  [ "$rc" = 0 ] || { echo "⚠️  $repo 出錯(結束碼 $rc),沒有套用完成;繼續下一個。"; failed=1; }
+done
+if [ "$failed" = 1 ]; then echo "❌ 有 repo 沒有套用成功(見上)。"; exit 1; fi
 echo "全部處理完畢。"

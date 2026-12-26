@@ -10,6 +10,7 @@
 HOME 一律指向暫存目錄,不碰真的 ~/.claude;git 的使用者身分與全域設定也指向暫存值。
 """
 
+import json
 import os
 import re
 import shutil
@@ -173,3 +174,86 @@ def test_apply_to_repo_commits_only_its_own_files(tmp_path):
     assert ".claude/hooks/verify.py" in names and "mine.txt" not in names
     st = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], env=env, capture_output=True, text=True).stdout
     assert st == "A  mine.txt\n"                       # 使用者的暫存內容原封不動
+
+
+MINE = {"permissions": {"deny": ["Read(.env)"]}, "hooks": {"Stop": [{"hooks": [
+    {"type": "command", "command": "./mine.sh"},
+    {"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/verify.py\"", "timeout": 5}]}]}}
+
+
+def _stop_commands(settings):
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert data["permissions"] == MINE["permissions"]
+    return [h["command"] for g in data["hooks"]["Stop"] for h in g["hooks"]]
+
+
+def _repo(tmp_path, env, name="repo"):
+    repo = tmp_path / name
+    repo.mkdir()
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
+        subprocess.run(["git", "-C", str(repo), *args], env=env, check=True, capture_output=True)
+    return repo
+
+
+@posix_only
+def test_installers_keep_other_settings_and_other_stop_hooks(tmp_path):
+    home = tmp_path / "home"
+    env = _env(tmp_path, home)
+    repo = _repo(tmp_path, env)
+    for d in (home, repo):
+        (d / ".claude").mkdir(parents=True)
+        (d / ".claude" / "settings.json").write_text(json.dumps(MINE), encoding="utf-8")
+    for cmd in ([ROOT / "install-global.sh"], [ROOT / "apply-to-repo.sh", repo]):
+        for _ in range(2):                    # 重複執行也不可以重複註冊
+            r = _run(cmd, env, tmp_path)
+            assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    for d in (home, repo):
+        cmds = _stop_commands(d / ".claude" / "settings.json")
+        assert len(cmds) == 4 and cmds.count("./mine.sh") == 1, cmds
+        assert sum("hooks/verify.py" in c for c in cmds) == 1, cmds
+
+
+@posix_only
+def test_apply_to_repo_reports_a_rejected_commit(tmp_path):
+    env = _env(tmp_path, tmp_path)
+    repo = _repo(tmp_path, env)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    r = _run([ROOT / "apply-to-repo.sh", repo], env, tmp_path)
+    assert r.returncode == 1 and "已 commit" not in r.stdout.decode("utf-8", "replace")
+
+
+@posix_only
+def test_apply_to_repo_stops_on_broken_settings(tmp_path):
+    env = _env(tmp_path, tmp_path)
+    repo = _repo(tmp_path, env)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.json").write_text("{bad", encoding="utf-8")
+    r = _run([ROOT / "apply-to-repo.sh", repo], env, tmp_path)
+    assert r.returncode == 1 and "已 commit" not in r.stdout.decode("utf-8", "replace")
+    assert (repo / ".claude" / "settings.json").read_text(encoding="utf-8") == "{bad"
+
+
+@posix_only
+def test_apply_to_repo_skips_ignored_files_but_commits_the_rest(tmp_path):
+    env = _env(tmp_path, tmp_path)
+    repo = _repo(tmp_path, env)
+    (repo / ".gitignore").write_text("/.claude/settings.json\n", encoding="utf-8")
+    r = _run([ROOT / "apply-to-repo.sh", repo], env, tmp_path)
+    out = r.stdout.decode("utf-8", "replace")
+    assert r.returncode == 0 and "settings.json 被 .gitignore 排除" in out, out
+    names = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "HEAD"], env=env,
+                           capture_output=True, text=True, check=True).stdout.splitlines()
+    assert ".claude/hooks/verify.py" in names and ".claude/settings.json" not in names
+
+
+@posix_only
+def test_scan_reports_hooks_that_are_present_but_not_registered(tmp_path):
+    kit, root, repo, env = _scan_fixture(tmp_path)
+    assert _run([kit / "scan-and-apply.sh", "--root", root, "--apply"], env, tmp_path).returncode == 0
+    (repo / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+    out = _run([kit / "scan-and-apply.sh", "--root", root], env, tmp_path).stdout.decode("utf-8", "replace")
+    assert "NO_REG" in out, out

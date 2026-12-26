@@ -13,8 +13,9 @@
 # 分類:
 #   EMPTY    零 commit(別的工具剛建/clone 中)→ 只回報,絕不套用
 #   NO_KIT   完全沒套 → 會跑 apply-to-repo.sh
-#   STALE    有套但 hooks 版本與 kit 不同 → 會更新
-#   CURRENT  三支 hook 都與 kit 同版 → 略過
+#   STALE    有套但 hooks 或 codex-review skill 與 kit 不同 → 會更新
+#   NO_REG   hook 檔都在,但 settings.json 沒有註冊它們(閘門不會執行)→ 會補上
+#   CURRENT  檔案與 kit 同版,而且已註冊 → 略過
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -67,7 +68,16 @@ md5of() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
 # 兩處各有一份)會無法分辨,曾差點把「另一份空殼」誤診成「主 repo 的閘門被拆」。
 show() { local p="$1"; echo "${p/#$HOME/\~}"; }
 
-classify() {  # $1=repo 路徑 → 印 EMPTY / NO_KIT / STALE / CURRENT
+registered() {  # $1=repo:三支 hook 都寫在 settings.json 裡才會被執行
+  local h
+  for h in verify plan-review loop-gate; do
+    grep -q "hooks/$h\.py" "$1/.claude/settings.json" 2>/dev/null || return 1
+  done
+}
+
+SKILL=".claude/skills/codex-review/SKILL.md"
+
+classify() {  # $1=repo 路徑 → 印 EMPTY / NO_KIT / STALE / NO_REG / CURRENT
   local r="$1"
   # 零 commit 的 repo 不套:多半是別的工具(ChatGPT/Codex 等)剛建的工作區或 clone 進行中,
   # 在裡面建第一個 commit 會污染它。
@@ -77,7 +87,9 @@ classify() {  # $1=repo 路徑 → 印 EMPTY / NO_KIT / STALE / CURRENT
   for h in verify plan-review loop-gate; do
     [ "$(md5of "$HOOKS/$h.py")" = "$(md5of "$r/.claude/hooks/$h.py")" ] && same=$((same+1))
   done
-  [ "$same" -eq 3 ] && echo CURRENT || echo STALE
+  [ "$(md5of "$SRC/$SKILL")" = "$(md5of "$r/$SKILL")" ] || same=0
+  [ "$same" -eq 3 ] || { echo STALE; return; }
+  registered "$r" && echo CURRENT || echo NO_REG
 }
 
 todo=(); n_cur=0
@@ -126,6 +138,7 @@ for r in "${todo[@]}"; do
   for h in verify plan-review loop-gate; do
     [ "$(md5of "$HOOKS/$h.py")" = "$(md5of "$r/.claude/hooks/$h.py")" ] || bad="$bad hooks:$h"
   done
+  registered "$r" || bad="$bad settings.json沒有註冊hooks"
   # (b) hooks 能不能編譯(壞掉的 hook 會讓每次收工出錯)
   for h in verify plan-review loop-gate; do
     python3 -m py_compile "$r/.claude/hooks/$h.py" 2>/dev/null || bad="$bad compile:$h"
@@ -133,7 +146,7 @@ for r in "${todo[@]}"; do
   # (c) settings.json 被 gitignore 擋掉 → clone 拿不到閘門註冊(常見於無錨定的
   #     `settings.json` 規則)。若是專案刻意擋(例:整個 .claude/ 被封),只提示不算錯。
   if git check-ignore -q .claude/settings.json 2>/dev/null; then
-    if git check-ignore -v .claude/settings.json 2>/dev/null | grep -q ':.claude/'; then
+    if git check-ignore -v .claude/settings.json 2>/dev/null | grep ':.claude/' >/dev/null; then
       echo "  ℹ️  $n:settings.json 被專案自訂規則刻意排除(磁碟有,clone 無)"
     else
       bad="$bad settings.json被gitignore擋(疑似未錨定規則)"
