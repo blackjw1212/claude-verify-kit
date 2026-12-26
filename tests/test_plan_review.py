@@ -102,3 +102,35 @@ def test_non_utf8_plan_is_still_gated(tmp_path):
     project = tmp_path / "p"
     write(project, ".claude/plan.md", "# 中文計劃\n".encode("cp950"))
     assert _run(tmp_path, None, codex="exit 0")["decision"] == "block"
+
+
+M = "[REVIEW_PASSED_MARKER]"
+
+
+@posix_codex
+@pytest.mark.parametrize("line", [
+    f"- {M}", f"> {M}", f"* **{M}**", f"1. {M}", f"- [x] {M}", f"## {M}", f"<!-- {M} -->", f"<!-- {M} 2026-12-26 -->",
+    f"{M} 2026-12-26", f"{M} (2026-12-26 14:05)", f"2026/12/26 {M}", f"{M} — 2026-12-26T14:05:00+08:00"])
+def test_decorated_marker_line_passes(tmp_path, line):
+    assert _run(tmp_path, f"# 計劃\n{line}\n", codex="exit 0") == {}
+
+
+@posix_codex
+@pytest.mark.parametrize("line", [
+    f"取得 {M} 前不得宣告完成", f"- 尚未取得 {M}", f"{M} 尚未取得", f"not yet {M}", f"{M} pending", f"- [ ] {M}",
+    f"~~{M}~~", f"<!-- TODO {M} -->", f"{M} 2026-12-26 之後補"])
+def test_marker_inside_a_sentence_still_blocks(tmp_path, line):
+    assert _run(tmp_path, f"# 計劃\n{line}\n", codex="exit 0")["decision"] == "block"
+
+
+@posix_codex
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le-bom", "utf-16-be-bom"])
+def test_stamped_utf16_plan_passes_and_unstamped_blocks(tmp_path, encoding):
+    # PowerShell 5.1 的 > 預設寫出 UTF-16
+    def enc(s):
+        if encoding == "utf-16":
+            return s.encode("utf-16")
+        return ("\ufeff" + s).encode("utf-16-le" if "le" in encoding else "utf-16-be")
+    for name, text, blocked in (("ok", f"# 計劃\r\n{M}\r\n", False), ("no", "# 計劃\r\n", True)):
+        write(tmp_path / name / "p", ".claude/plan.md", enc(text))
+        assert bool(_run(tmp_path / name, None, codex="exit 0")) == blocked

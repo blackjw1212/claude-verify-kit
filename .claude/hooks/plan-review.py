@@ -38,6 +38,11 @@ except Exception:
     pass
 
 MARKER = "[REVIEW_PASSED_MARKER]"
+# 暗號那一行只容許 Markdown 裝飾(清單、引用、標題、粗體、已勾選的核取方塊)、HTML 註解與日期;
+# 有任何其他文字(「尚未取得…」)、未勾選或刪除線都不算蓋章。
+_DATE = r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?"
+PASSED_RE = re.compile(r"^(?:<!--\s*)?(?:[>*+#_`\s-]|\d+[.)]\s|\[[xX]\]\s)*(?:" + _DATE + r"[\s:*_`-]*)?"
+                       + re.escape(MARKER) + r"[\s*_`]*(?:[\s(:,—–-]*" + _DATE + r"[\s)*_`.]*)?(?:-->)?$")
 SKIP_RE = re.compile(r"^\[REVIEW_SKIPPED:\s*codex unavailable:\s*(\S.*?)\s*\]$", re.I)
 
 
@@ -91,14 +96,16 @@ def main():
         sys.exit(0)
 
     try:
-        # 計劃檔不是 UTF-8(例如 cp950)時也要照常判斷:marker 是 ASCII,不受影響
-        text = plan.read_bytes().decode("utf-8-sig", "replace")
+        raw = plan.read_bytes()
+        # PowerShell 5.1 的 > 寫出 UTF-16(有 BOM);其他編碼(例如 cp950)裡的 marker 是 ASCII,不受影響
+        utf16 = raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+        text = raw.decode("utf-16" if utf16 else "utf-8-sig", "replace")
     except OSError:
         sys.exit(0)
 
-    # marker 必須是「最後一個非空行」的全部內容(容許 Markdown 的 ` 與 *):只是提到暗號的句子不算。
+    # marker 必須是「最後一個非空行」的全部內容(容許的裝飾見 PASSED_RE):只是提到暗號的句子不算。
     tail = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    if tail and tail[-1].strip("`* ") == MARKER:
+    if tail and PASSED_RE.match(tail[-1]):
         sys.exit(0)  # 已通過審核 → 放行
     m = SKIP_RE.match(tail[-1]) if tail else None
     if m:
