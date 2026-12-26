@@ -28,6 +28,8 @@
 | `no_progress_limit` | 連續幾輪錯誤 hash 不變即判停滯(0 = 關閉) | 2 |
 | `boundaries` | 注入每輪提示的「精準外科手術式修改」邊界字串陣列 | 無 |
 
+全部 `checks` 合計最多跑 540 秒（低於 hook 的 600 秒上限），超過就終止並算失敗。`loop.json` 寫壞時迴圈閘門不作用，但會提示使用者「檢查都沒有跑」。
+
 ## 與 kit 其他閘門的分工
 
 - **客觀二元驗收** → 本 `loop-gate.py`(build / test / typecheck exit 0)。
